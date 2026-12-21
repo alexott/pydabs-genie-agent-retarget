@@ -87,6 +87,56 @@ python -m genie_agent_retarget src/x.geniespace.json --in-place \
   -m dev_catalog.gold_dev=main.gold
 ```
 
+## Sub-agents
+
+A Genie Agent can use other Genie Agents as sources (sub-agents). The serialized space
+keeps them in `data_sources.sub_agents` as a list of space ids. An id is different in each
+workspace, so write a sub-agent as the bundle key of its `genie_spaces` resource instead:
+
+```json
+"data_sources": {
+  "sub_agents": [{"resource": "lakewatch_ocsf"}, {"resource": "ioc_analysis"}]
+}
+```
+
+The mutator changes each item to `{"id": "${resources.genie_spaces.<key>.id}"}`. The CLI
+resolves the reference at deploy time and creates the sub-agent before the agent that uses
+it, so you do not need `depends_on`. Items that already have an `id` are kept, and the order
+is kept.
+
+If a sub-agent is not defined in some targets (for example, because its table exists only in
+one workspace), list its key in the optional `genie_sub_agents_skip` variable of those
+targets. The mutator drops the item and writes a warning:
+
+```yaml
+variables:
+  genie_sub_agents_skip:
+    type: complex
+    default: []
+
+targets:
+  public:
+    variables:
+      genie_sub_agents_skip: [ioc_analysis]
+```
+
+If a target does not define a sub-agent and does not skip it, `databricks bundle validate`
+fails on the unresolved reference.
+
+Notes:
+
+- Use the `genie_spaces` resource. The `genie_agents` resource (Databricks CLI 1.32) has no
+  sub-agents field, and it replaces the whole definition on each deploy.
+- Genie uses sub-agents and volumes only in Agent mode. In chat mode, the agent does not
+  see them.
+- To convert an exported space (raw ids) back to resource keys, use
+  `--sub-agent-map ID=KEY` on the command line:
+
+  ```sh
+  python -m genie_agent_retarget src/top.geniespace.json --in-place \
+    --sub-agent-map 01f1fd4ad8821b84a760f60c6d6663b2=lakewatch_ocsf
+  ```
+
 ## Example
 
 `example/` deploys 3 Genie spaces (CVE analysis, IoC analysis, and Lakewatch security
