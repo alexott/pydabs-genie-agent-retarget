@@ -34,7 +34,9 @@ from a non-default environment back to the authoring names):
 from __future__ import annotations
 
 import argparse
+import copy
 import json
+import logging
 import re
 import sys
 from dataclasses import replace
@@ -44,10 +46,18 @@ from databricks.bundles.core import Bundle, Variable, genie_space_mutator
 from databricks.bundles.genie_spaces import GenieSpace
 
 __all__ = ["Rules", "parse_rules", "map_name", "retarget_text", "retarget_space",
-           "retarget_genie_spaces", "MAPPING_VARIABLE"]
+           "link_sub_agents", "unlink_sub_agents", "retarget_genie_spaces",
+           "MAPPING_VARIABLE", "SKIP_VARIABLE"]
+
+log = logging.getLogger(__name__)
 
 MAPPING_VARIABLE = "genie_table_mapping"
 """Bundle variable (type: complex) holding the {source_prefix: target_prefix} rules."""
+
+SKIP_VARIABLE = "genie_sub_agents_skip"
+"""Optional bundle variable (type: complex): list of sub-agent resource keys to drop in a target."""
+
+_KEY = re.compile(r"[A-Za-z0-9_-]+")
 
 # One identifier part: plain (letters, digits, underscore) or backtick-quoted.
 _PART = r"(?:`(?:[^`]|``)+`|[A-Za-z_]\w*)"
@@ -233,6 +243,47 @@ def _identifiers(space: dict) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Sub-agents
+
+def link_sub_agents(space: dict, skip: set[str]) -> tuple[dict, list[str]]:
+    """Turn `data_sources.sub_agents[{"resource": key}]` into bundle references.
+
+    `{"resource": "x"}` becomes `{"id": "${resources.genie_spaces.x.id}"}`, so the CLI
+    resolves the id and deploys the sub-agent first. Keys in `skip` are dropped (for
+    sub-agents that a target does not define). Items with an `id` are kept. Order is kept.
+    Returns the new space (the input is not changed) and the dropped keys.
+    """
+    items = (space.get("data_sources") or {}).get("sub_agents")
+    if not isinstance(items, list) or not any(isinstance(i, dict) and "resource" in i for i in items):
+        return space, []
+    out, dropped, linked = copy.deepcopy(space), [], []
+    for item in items:
+        key = item.get("resource") if isinstance(item, dict) else None
+        if key is None:
+            linked.append(item)
+        elif not isinstance(key, str) or not _KEY.fullmatch(key):
+            raise ValueError(f"genie_agent_retarget: bad sub-agent resource key {key!r}")
+        elif key in skip:
+            dropped.append(key)
+        else:
+            linked.append({"id": "${resources.genie_spaces.%s.id}" % key})
+    out["data_sources"]["sub_agents"] = linked
+    return out, dropped
+
+
+def unlink_sub_agents(space: dict, id_to_key: Mapping[str, str]) -> dict:
+    """Reverse of link_sub_agents for exported spaces: `{"id": i}` -> `{"resource": key}`."""
+    items = (space.get("data_sources") or {}).get("sub_agents")
+    if not isinstance(items, list):
+        return space
+    out = copy.deepcopy(space)
+    out["data_sources"]["sub_agents"] = [
+        {"resource": id_to_key[i["id"]]} if isinstance(i, dict) and i.get("id") in id_to_key else i
+        for i in items]
+    return out
+
+
+# ---------------------------------------------------------------------------
 # DABs (PyDABs) mutator
 
 def _bundle_rules(bundle: Bundle) -> Rules:
@@ -243,15 +294,27 @@ def _bundle_rules(bundle: Bundle) -> Rules:
     return parse_rules(value or {})
 
 
+def _bundle_skip(bundle: Bundle) -> set[str]:
+    if SKIP_VARIABLE not in bundle.variables:
+        return set()
+    value = bundle.resolve_variable(Variable(path=f"var.{SKIP_VARIABLE}", type=list[str]))
+    return set(value or [])
+
+
 @genie_space_mutator
 def retarget_genie_spaces(bundle: Bundle, space: GenieSpace) -> GenieSpace:
-    """Rewrite every Genie space in the bundle with `var.genie_table_mapping`."""
+    """Rewrite every Genie space in the bundle with `var.genie_table_mapping`, and link its
+    sub-agents (`{"resource": key}`) to the other Genie spaces of the bundle."""
     serialized = space.serialized_space
     if serialized is None:
         return space
     rules = _bundle_rules(bundle)
     original = json.loads(serialized) if isinstance(serialized, str) else serialized
     body, _ = retarget_space(original, rules)
+    body, dropped = link_sub_agents(body, _bundle_skip(bundle))
+    for key in dropped:
+        log.warning("genie_agent_retarget: %r: sub-agent %r skipped in target %r",
+                    space.title, key, bundle.target)
     if body == original:
         return space
     # file_path and an inline serialized_space are mutually exclusive.
@@ -269,6 +332,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="rewrite rule; catalog, catalog.schema or catalog.schema.table (repeatable)")
     p.add_argument("-o", "--output", help="output file (default: stdout)")
     p.add_argument("--in-place", action="store_true", help="overwrite the input file")
+    p.add_argument("--sub-agent-map", action="append", default=[], metavar="ID=KEY",
+                   help="replace sub-agent id ID with {\"resource\": KEY} (repeatable)")
     args = p.parse_args(argv)
 
     mapping = dict(r.split("=", 1) for r in args.map if "=" in r)
@@ -277,6 +342,11 @@ def main(argv: list[str] | None = None) -> int:
     rules = parse_rules(mapping)
     src = sys.stdin.read() if args.file == "-" else open(args.file, encoding="utf-8").read()
     body, renamed = retarget_space(src, rules)
+    if args.sub_agent_map:
+        ids = dict(r.split("=", 1) for r in args.sub_agent_map if "=" in r)
+        if len(ids) != len(args.sub_agent_map):
+            p.error("every --sub-agent-map must look like ID=KEY")
+        body = unlink_sub_agents(body, ids)
     for old, new in renamed.items():
         print(f"{old} -> {new}", file=sys.stderr)
     text = json.dumps(body, indent=2, ensure_ascii=False) + "\n"

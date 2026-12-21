@@ -230,3 +230,78 @@ def test_cli_reverse_mapping(tmp_path, capsys):
     assert "c.gold.zeta -> prod.gold.zeta" in capsys.readouterr().err
     assert gr.main([str(f), "-m", "prod.gold=c.gold", "--in-place"]) == 0
     assert json.loads(f.read_text())["data_sources"]["tables"][0]["identifier"] == "c.gold.zeta"
+
+
+# --- sub-agents ------------------------------------------------------------
+
+REF = "${resources.genie_spaces.%s.id}"
+
+
+def test_link_resolves_resource_key():
+    s = {"data_sources": {"sub_agents": [{"resource": "ocsf"}]}}
+    out, dropped = gr.link_sub_agents(s, set())
+    assert out["data_sources"]["sub_agents"] == [{"id": REF % "ocsf"}]
+    assert dropped == []
+
+
+def test_link_drops_skipped_resource():
+    s = {"data_sources": {"sub_agents": [{"resource": "ocsf"}, {"resource": "iocs"}]}}
+    out, dropped = gr.link_sub_agents(s, {"iocs"})
+    assert out["data_sources"]["sub_agents"] == [{"id": REF % "ocsf"}]
+    assert dropped == ["iocs"]
+
+
+def test_link_keeps_raw_ids_and_order():
+    s = {"data_sources": {"sub_agents": [{"id": "01f1aa"}, {"resource": "b"}]}}
+    out, _ = gr.link_sub_agents(s, set())
+    assert [x["id"] for x in out["data_sources"]["sub_agents"]] == ["01f1aa", REF % "b"]
+
+
+def test_link_does_not_modify_input():
+    s = {"data_sources": {"sub_agents": [{"resource": "b"}]}}
+    gr.link_sub_agents(s, set())
+    assert s == {"data_sources": {"sub_agents": [{"resource": "b"}]}}
+
+
+def test_link_no_sub_agents_is_noop():
+    s = {"data_sources": {"tables": [{"identifier": "a.b.c"}]}}
+    assert gr.link_sub_agents(s, {"x"}) == (s, [])
+
+
+def test_link_rejects_bad_key():
+    with pytest.raises(ValueError, match="resource key"):
+        gr.link_sub_agents({"data_sources": {"sub_agents": [{"resource": "a.b"}]}}, set())
+
+
+def test_unlink_maps_ids_back():
+    s = {"data_sources": {"sub_agents": [{"id": "01f1aa"}, {"id": "01f1bb"}]}}
+    out = gr.unlink_sub_agents(s, {"01f1aa": "ocsf"})
+    assert out["data_sources"]["sub_agents"] == [{"resource": "ocsf"}, {"id": "01f1bb"}]
+
+
+def test_mutator_links_and_retargets_together():
+    body = {"data_sources": {"tables": [{"identifier": "c.gold.t"}],
+                             "sub_agents": [{"resource": "ocsf"}, {"resource": "gone"}]}}
+    bundle = Bundle(target="dev", variables={gr.MAPPING_VARIABLE: {"c.gold": "x.y"},
+                                             gr.SKIP_VARIABLE: ["gone"]})
+    space = GenieSpace(title="t", file_path="../src/t.json", serialized_space=json.dumps(body))
+    out = gr.retarget_genie_spaces.function(bundle, space)
+    got = json.loads(out.serialized_space)
+    assert out.file_path is None
+    assert got["data_sources"]["tables"] == [{"identifier": "x.y.t"}]
+    assert got["data_sources"]["sub_agents"] == [{"id": REF % "ocsf"}]
+
+
+def test_mutator_links_without_skip_variable_or_mapping_change():
+    body = {"data_sources": {"sub_agents": [{"resource": "ocsf"}]}}
+    space = GenieSpace(title="t", file_path="../src/t.json", serialized_space=json.dumps(body))
+    out = gr.retarget_genie_spaces.function(_bundle({}), space)
+    assert out.file_path is None
+    assert json.loads(out.serialized_space)["data_sources"]["sub_agents"] == [{"id": REF % "ocsf"}]
+
+
+def test_cli_sub_agent_map(tmp_path):
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps({"data_sources": {"sub_agents": [{"id": "01f1aa"}]}}))
+    assert gr.main([str(f), "--sub-agent-map", "01f1aa=ocsf", "--in-place"]) == 0
+    assert json.loads(f.read_text())["data_sources"]["sub_agents"] == [{"resource": "ocsf"}]
