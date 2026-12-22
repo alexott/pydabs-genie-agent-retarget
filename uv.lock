@@ -13,11 +13,11 @@ wheels = [
 
 [[package]]
 name = "databricks-bundles"
-version = "1.30.0"
+version = "1.32.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/8e/3c/9e03fee4b0c11523b88e5c711a6284cc31539eab2dce1a33ddccca79a828/databricks_bundles-1.30.0.tar.gz", hash = "sha256:7c6bd283c384cdb2313b87d143c4a5b011cc7ef55e2a2cfe6543400ac9d8f326", size = 341889, upload-time = "2026-12-03T15:16:15.643Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bf/05/9f57a4635d7a874d7a442a0043459e57824f8af504a6eebf9858df373ac7/databricks_bundles-1.32.0.tar.gz", hash = "sha256:4bbce459fcf17b4ee675fd6d8d620f4e4ab4864f139982c4358290e2cf5aeb1f", size = 347773, upload-time = "2026-12-17T11:55:37.575Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/9a/70fcf289f29f9a2879a0d007cea52374c748295d52210291982ee43078ce/databricks_bundles-1.30.0-py3-none-any.whl", hash = "sha256:675ddc0cb4def262b47f03ba83063753b0997655d90261c4018eba8cac2d9b9c", size = 820738, upload-time = "2026-12-03T15:16:14.34Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/5b/c73d47835a483dc99a67b2b3fafd79e509d053007356b7c86a6e7a433792/databricks_bundles-1.32.0-py3-none-any.whl", hash = "sha256:732d3adaece03c34505085682332f2472dbb92350f105b9a43241ef6b718b67a", size = 830949, upload-time = "2026-12-17T11:55:36.197Z" },
 ]
 
 [[package]]
